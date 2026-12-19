@@ -1,0 +1,82 @@
+# Keeps the free Supabase project from being paused. Supabase pauses free projects that get too little
+# database activity in a week; this job reads the database once a day. It only uses the public
+# publishable key and queries that return no personal data (row level security hides all rows).
+# If the server does not answer, the run fails and shows up red under Actions.
+#
+# GitHub stops scheduled jobs in public repositories after 60 days without commits. Enabling this
+# workflow again through the API on every run resets that clock, so it keeps running on its own.
+#
+# Instance settings (repository variables): SUPABASE_URL, SUPABASE_KEY. Without them the upstream
+# repository falls back to config.js; a fork without them does nothing.
+# Supply chain: only GitHub's own actions, pinned to exact commits; no third-party actions.
+name: Datenbank wach halten
+
+on:
+  schedule:
+    - cron: "41 3 * * *" # daily, 03:41 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/datenbank-wach.yml"]
+
+permissions:
+  contents: read
+  actions: write # only to enable this workflow again (60-day rule)
+
+concurrency:
+  group: datenbank-wach
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ vars.SUPABASE_KEY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: config.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Datenbank anfragen
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
+            if [ "$GITHUB_REPOSITORY" != "Frozz3/pokemon-kartenscanner" ]; then
+              echo "::notice::Kein eigener Server eingetragen (Variablen SUPABASE_URL und SUPABASE_KEY), nichts zu tun."
+              exit 0
+            fi
+            SUPABASE_URL=$(sed -n 's/.*supabaseUrl: *"\([^"]*\)".*/\1/p' config.js)
+            SUPABASE_KEY=$(sed -n 's/.*supabaseKey: *"\([^"]*\)".*/\1/p' config.js)
+          fi
+          URL="${SUPABASE_URL%/}"
+          case "$URL" in https://*) ;; *) echo "::error::SUPABASE_URL muss mit https:// beginnen."; exit 1 ;; esac
+          case "$SUPABASE_KEY" in sb_secret_*) echo "::error::SUPABASE_KEY ist ein geheimer Schlüssel. Nimm den publishable-Schlüssel."; exit 1 ;; esac
+          echo "::add-mask::$SUPABASE_KEY"
+
+          ask() { # method, path, body; retries transient errors for about two minutes
+            curl -sS --fail-with-body --max-time 30 --retry 5 --retry-all-errors --retry-delay 20 \
+              -X "$1" -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY" \
+              -H "content-type: application/json" ${3:+-d "$3"} "$URL$2"
+          }
+          fail() {
+            echo "::error::Die Datenbank antwortet nicht ($1). Ist das Projekt pausiert? Im Supabase-Dashboard das Projekt öffnen und „Restore project“ wählen."
+            exit 1
+          }
+
+          # A few small reads: a SQL function plus three tables (each returns nothing for this key).
+          out=$(ask POST /rest/v1/rpc/setup_open '{}') || fail "$out"
+          case "$out" in true|false) ;; *) fail "unerwartete Antwort: ${out:0:200}" ;; esac
+          for t in cards sessions history; do
+            out=$(ask GET "/rest/v1/$t?select=id&limit=1") || fail "$t: ${out:0:200}"
+          done
+          echo "Datenbank aktiv: $(date -u +%FT%TZ)"
+
+      - name: Zeitplan aktiv halten (60-Tage-Regel von GitHub)
+        if: always() && github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/datenbank-wach.yml/enable"

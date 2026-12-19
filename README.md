@@ -71,7 +71,7 @@ Einrichtung:
 
 **Von mehreren Konten auf eines umsteigen:** `schema.sql` ausführen, dann unter **Authentication → Users** alle Konten außer deinem löschen (ihre Karten verschwinden mit; ihre Fotos danach unter **Storage → card-images** im Ordner mit der Konto-ID löschen). Neue Konten lehnt der Server ab diesem Moment ab.
 
-Hinweis: Supabase pausiert kostenlose Projekte nach etwa einer Woche ohne Nutzung. Ein Klick auf „Restore“ im Dashboard holt das Projekt mit allen Daten zurück.
+**Nicht pausieren lassen:** Supabase pausiert kostenlose Projekte, die eine Woche lang zu wenig Datenbank-Aktivität haben. Dagegen fragt der Workflow `.github/workflows/datenbank-wach.yml` die Datenbank jeden Tag einmal kurz an, auch wenn du die App gerade nicht nutzt. Er braucht dafür nur den öffentlichen Schlüssel und liest keine Daten (die Row Level Security gibt ihm nichts heraus). Antwortet der Server nicht, wird der Lauf unter **Actions** rot. Damit GitHub den Zeitplan nicht nach 60 Tagen ohne Änderungen am Repo abschaltet, schaltet sich der Workflow bei jedem Lauf selbst wieder ein. Kommt es trotzdem zu einer Pause: im Supabase-Dashboard das Projekt öffnen und **„Restore project“** wählen, die Daten bleiben erhalten.
 
 ## Eigene Instanz (selbst hosten)
 
@@ -94,7 +94,7 @@ Jeder kann den Kartenscanner mit **eigenem Server** und **eigener App** betreibe
 | `APP_NAME` | optional: Name unter dem Icon, Standard „Kartenscanner“ |
 | `APP_ID` | optional: App-Kennung, Standard `io.github.<dein-github-name>.kartenscanner` |
 
-Der Build trägt die Adresse auch in die Sicherheitsregeln (CSP) ein, die App spricht dann nur mit genau diesem Server. Ohne diese Variablen bricht der Build in einem Fork mit einem Hinweis ab, damit kein Fork aus Versehen fremde Server nutzt.
+Der Build trägt die Adresse auch in die Sicherheitsregeln (CSP) ein, die App spricht dann nur mit genau diesem Server. Ohne diese Variablen bricht der Build in einem Fork mit einem Hinweis ab, damit kein Fork aus Versehen fremde Server nutzt. Mit denselben Variablen hält der Workflow „Datenbank wach halten“ dein Supabase-Projekt wach (siehe [Daten und Login](#daten-und-login-supabase)).
 
 **4. App bauen:** Reiter **Actions** → „iOS-App bauen“ → **Run workflow**. Nach etwa 10 Minuten liegt die Datei unter
 `https://github.com/<dein-name>/<dein-repo>/releases/download/ios-latest/Kartenscanner.ipa`.
@@ -128,7 +128,7 @@ Danach in der App unter Einstellungen → **Passwort ändern** ein neues Passwor
 - Nur das eine Konto kommt an Karten und Fotos (Row Level Security). Weitere Konten lehnt die Datenbank selbst ab (Trigger `only_one_account`), auch wenn jemand die App umgeht. Von außen ist nur eine Ja/Nein-Abfrage möglich, ob schon ein Konto existiert (`setup_open`).
 - Angemeldet bleiben heißt: Wer dein entsperrtes Handy hat, sieht deine Sammlung. Für mehr Schutz die Bildschirmsperre des Handys nutzen oder in der App „Abmelden“ tippen.
 - Für Sideloadly/SideStore am besten eine zweite Apple-ID nehmen, nicht die Haupt-ID.
-- Der Build bricht ab, wenn als `SUPABASE_KEY` ein geheimer Schlüssel eingetragen ist.
+- Der Build und der tägliche Datenbank-Ping brechen ab, wenn als `SUPABASE_KEY` ein geheimer Schlüssel eingetragen ist.
 
 ## Technik
 
@@ -149,6 +149,7 @@ Reines HTML, CSS und JavaScript ohne Build-Schritt:
 | `scripts/ios-customize.sh` | Xcode-Projekt anpassen (Kamera-Erlaubnis, Hochformat, Icons, Startbildschirm) |
 | `resources/` | App-Icon und Startbilder |
 | `.github/workflows/ios-app.yml` | Baut die unsignierte `.ipa` (Release `ios-latest`) |
+| `.github/workflows/datenbank-wach.yml` | Fragt die Datenbank täglich an, damit Supabase das Projekt nicht pausiert |
 | `manifest.webmanifest`, `icons/` | PWA-Angaben, App-Icons und Startbilder (`icons/splash/`) |
 
 Dieselben Dateien laufen auch als Web-App im Browser. GitHub Pages ist dafür derzeit aus; bei Bedarf wieder einschalten unter Settings → Pages → Source „Deploy from a branch“, Branch `main`, Ordner `/ (root)`.
