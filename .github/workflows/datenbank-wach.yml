@@ -44,11 +44,13 @@ jobs:
       - name: Datenbank anfragen
         run: |
           set -euo pipefail
+          SRC="Repository-Variablen"
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
             if [ "$GITHUB_REPOSITORY" != "Frozz3/pokemon-kartenscanner" ]; then
               echo "::notice::Kein eigener Server eingetragen (Variablen SUPABASE_URL und SUPABASE_KEY), nichts zu tun."
               exit 0
             fi
+            SRC="config.js"
             SUPABASE_URL=$(sed -n 's/.*supabaseUrl: *"\([^"]*\)".*/\1/p' config.js)
             SUPABASE_KEY=$(sed -n 's/.*supabaseKey: *"\([^"]*\)".*/\1/p' config.js)
           fi
@@ -56,22 +58,35 @@ jobs:
           case "$URL" in https://*) ;; *) echo "::error::SUPABASE_URL muss mit https:// beginnen."; exit 1 ;; esac
           case "$SUPABASE_KEY" in sb_secret_*) echo "::error::SUPABASE_KEY ist ein geheimer Schlüssel. Nimm den publishable-Schlüssel."; exit 1 ;; esac
           echo "::add-mask::$SUPABASE_KEY"
+          HOST="${URL#https://}"; HOST="${HOST%%/*}"
+          echo "Server: $HOST (aus $SRC)"
 
-          ask() { # method, path, body; retries transient errors for about two minutes
-            curl -sS --fail-with-body --max-time 30 --retry 5 --retry-all-errors --retry-delay 20 \
-              -X "$1" -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY" \
-              -H "content-type: application/json" ${3:+-d "$3"} "$URL$2"
+          T=$(mktemp -d)
+          ask() { # method, path, body -> sets CODE, BODY; retries for about two minutes
+            local n
+            for n in 1 2 3 4 5 6; do
+              CODE=$(curl -sS -o "$T/body" -D "$T/head" -w '%{http_code}' --max-time 30 \
+                -X "$1" -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY" \
+                -H "content-type: application/json" -H "accept: application/json" \
+                ${3:+-d "$3"} "$URL$2" 2>"$T/err") || CODE="000"
+              BODY=$(tr -s '\n\r\t' '   ' < "$T/body" 2>/dev/null | cut -c1-200 || true)
+              case "$CODE" in 2??) return 0 ;; 4??) [ "$CODE" != 408 ] && [ "$CODE" != 429 ] && return 1 ;; esac
+              [ "$n" -lt 6 ] && sleep 20
+            done
+            return 1
           }
           fail() {
-            echo "::error::Die Datenbank antwortet nicht ($1). Ist das Projekt pausiert? Im Supabase-Dashboard das Projekt öffnen und „Restore project“ wählen."
+            local h; h=$(grep -iE '^(content-type|server|location|cf-ray|sb-[a-z-]+):' "$T/head" 2>/dev/null | tr -d '\r' | paste -sd ';' - || true)
+            echo "::error::Die Datenbank antwortet nicht wie erwartet ($1). HTTP $CODE. ${h} ${BODY} $(head -c 200 "$T/err" 2>/dev/null)"
+            echo "::error::Ist das Projekt pausiert? Im Supabase-Dashboard das Projekt öffnen und „Restore project“ wählen."
             exit 1
           }
 
           # A few small reads: a SQL function plus three tables (each returns nothing for this key).
-          out=$(ask POST /rest/v1/rpc/setup_open '{}') || fail "$out"
-          case "$out" in true|false) ;; *) fail "unerwartete Antwort: ${out:0:200}" ;; esac
+          ask POST /rest/v1/rpc/setup_open '{}' || fail "setup_open"
+          case "$BODY" in true|false) ;; *) fail "setup_open, unerwartete Antwort" ;; esac
           for t in cards sessions history; do
-            out=$(ask GET "/rest/v1/$t?select=id&limit=1") || fail "$t: ${out:0:200}"
+            ask GET "/rest/v1/$t?select=id&limit=1" || fail "$t"
           done
           echo "Datenbank aktiv: $(date -u +%FT%TZ)"
 
